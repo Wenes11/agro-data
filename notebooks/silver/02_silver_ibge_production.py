@@ -64,7 +64,141 @@ from delta.tables import DeltaTable
 
 
 # ============================================================
-# Environment configuration
+# 01. PIPELINE PARAMETERS
+# ============================================================
+
+dbutils.widgets.dropdown(
+    "enable_write",
+    "false",
+    ["false", "true"],
+    "Enable Write",
+)
+
+dbutils.widgets.dropdown(
+    "execution_context",
+    "standalone",
+    ["standalone", "orchestrated"],
+    "Execution Context",
+)
+
+dbutils.widgets.text(
+    "bronze_version",
+    "",
+    "Bronze Delta Version",
+)
+
+dbutils.widgets.text(
+    "bronze_quality_status",
+    "",
+    "Bronze Quality Status",
+)
+
+dbutils.widgets.text(
+    "bronze_status",
+    "",
+    "Bronze Pipeline Status",
+)
+
+dbutils.widgets.text(
+    "bronze_execution_mode",
+    "",
+    "Bronze Execution Mode",
+)
+
+dbutils.widgets.text(
+    "bronze_pipeline_id",
+    "",
+    "Bronze Pipeline ID",
+)
+
+
+# ============================================================
+# 02. PARAMETER READING
+# ============================================================
+
+write_parameter = (
+    dbutils.widgets.get("enable_write")
+    .strip()
+    .lower()
+)
+
+EXECUTION_CONTEXT = (
+    dbutils.widgets.get("execution_context")
+    .strip()
+    .lower()
+)
+
+bronze_version_parameter = (
+    dbutils.widgets.get("bronze_version")
+    .strip()
+)
+
+BRONZE_QUALITY_STATUS = (
+    dbutils.widgets.get("bronze_quality_status")
+    .strip()
+    .upper()
+)
+
+BRONZE_STATUS = (
+    dbutils.widgets.get("bronze_status")
+    .strip()
+    .upper()
+)
+
+BRONZE_EXECUTION_MODE = (
+    dbutils.widgets.get("bronze_execution_mode")
+    .strip()
+    .upper()
+)
+
+BRONZE_PIPELINE_ID = (
+    dbutils.widgets.get("bronze_pipeline_id")
+    .strip()
+)
+
+
+# ============================================================
+# 03. PARAMETER VALIDATION
+# ============================================================
+
+if write_parameter not in {"true", "false"}:
+    raise ValueError(
+        "Invalid enable_write parameter."
+    )
+
+if EXECUTION_CONTEXT not in {
+    "standalone",
+    "orchestrated",
+}:
+    raise ValueError(
+        "Invalid execution context."
+    )
+
+ENABLE_WRITE = write_parameter == "true"
+
+EXECUTION_MODE = (
+    "WRITE" if ENABLE_WRITE else "DRY_RUN"
+)
+
+REQUESTED_BRONZE_VERSION = None
+
+if bronze_version_parameter:
+
+    if not bronze_version_parameter.isascii() or not (
+        bronze_version_parameter.isdecimal()
+    ):
+        raise ValueError(
+            "Bronze version must be a "
+            "non-negative integer."
+        )
+
+    REQUESTED_BRONZE_VERSION = int(
+        bronze_version_parameter
+    )
+
+
+# ============================================================
+# 04. ENVIRONMENT CONFIGURATION
 # ============================================================
 
 CATALOG_NAME = "agro_data"
@@ -82,41 +216,131 @@ TARGET_TABLE = (
 
 PIPELINE_NAME = "silver_ibge_production"
 
-# Prevent unintended writes during development.
-ENABLE_WRITE = False
-
 
 # ============================================================
-# Configuration validation
+# 05. CONFIGURATION VALIDATION
 # ============================================================
 
 if SOURCE_TABLE == TARGET_TABLE:
+
     raise ValueError(
         "Source and target tables must be different."
     )
 
 if not spark.catalog.tableExists(SOURCE_TABLE):
+
     raise RuntimeError(
         f"Source table does not exist: {SOURCE_TABLE}"
     )
 
 
 # ============================================================
-# Configuration summary
+# 06. UPSTREAM TASK VALIDATION
+# ============================================================
+
+if EXECUTION_CONTEXT == "orchestrated":
+
+    if REQUESTED_BRONZE_VERSION is None:
+
+        raise ValueError(
+            "Bronze version is required "
+            "for orchestrated execution."
+        )
+
+    if not BRONZE_PIPELINE_ID:
+
+        raise ValueError(
+            "Bronze pipeline ID is required."
+        )
+
+    if BRONZE_QUALITY_STATUS != "PASSED":
+
+        raise RuntimeError(
+            "Silver execution blocked: "
+            "Bronze quality validation did not pass."
+        )
+
+    if BRONZE_EXECUTION_MODE != EXECUTION_MODE:
+
+        raise RuntimeError(
+            "Silver execution blocked: "
+            "Bronze and Silver execution modes "
+            "must be consistent."
+        )
+
+    expected_bronze_status = (
+        "SUCCESS"
+        if ENABLE_WRITE
+        else "DRY_RUN_SUCCESS"
+    )
+
+    if BRONZE_STATUS != expected_bronze_status:
+
+        raise RuntimeError(
+            "Silver execution blocked: "
+            "invalid Bronze pipeline status."
+        )
+
+    UPSTREAM_VALIDATION_STATUS = "PASSED"
+
+else:
+
+    UPSTREAM_VALIDATION_STATUS = (
+        "NOT_REQUIRED"
+    )
+
+
+# ============================================================
+# 07. CONFIGURATION SUMMARY
 # ============================================================
 
 print("=" * 60)
 print("AGRODATA INTELLIGENCE - SILVER LAYER")
 print("=" * 60)
 
-print(f"Pipeline:     {PIPELINE_NAME}")
-print(f"Source table: {SOURCE_TABLE}")
-print(f"Target table: {TARGET_TABLE}")
-print(f"Spark version: {spark.version}")
-print(f"Write enabled: {ENABLE_WRITE}")
+print(f"Pipeline:            {PIPELINE_NAME}")
+print(f"Source table:        {SOURCE_TABLE}")
+print(f"Target table:        {TARGET_TABLE}")
+print(f"Spark version:       {spark.version}")
+
+print(f"Execution context:   {EXECUTION_CONTEXT}")
+print(f"Execution mode:      {EXECUTION_MODE}")
+print(f"Write enabled:       {ENABLE_WRITE}")
+
+print(
+    "Requested version:   "
+    f"{REQUESTED_BRONZE_VERSION}"
+)
+
+print(
+    "Bronze quality:      "
+    f"{BRONZE_QUALITY_STATUS or 'NOT_PROVIDED'}"
+)
+
+print(
+    "Bronze status:       "
+    f"{BRONZE_STATUS or 'NOT_PROVIDED'}"
+)
+
+print(
+    "Bronze mode:         "
+    f"{BRONZE_EXECUTION_MODE or 'NOT_PROVIDED'}"
+)
+
+print(
+    "Bronze pipeline ID:  "
+    f"{BRONZE_PIPELINE_ID or 'NOT_PROVIDED'}"
+)
+
+print(
+    "Upstream validation: "
+    f"{UPSTREAM_VALIDATION_STATUS}"
+)
 
 print("=" * 60)
 print("Configuration validated successfully.")
+print("No data has been written.")
+print("=" * 60)
 
 # COMMAND ----------
 
@@ -787,6 +1011,9 @@ def validate_silver_quality(df: DataFrame) -> dict:
 # Delta Lake persistence configuration
 # ============================================================
 
+from pyspark.sql import DataFrame
+from pyspark.sql import functions as F
+from delta.tables import DeltaTable
 
 
 # ============================================================
@@ -884,11 +1111,71 @@ NEWER_VERSION_CONDITION = """
 
 
 # ============================================================
+# Incremental change detection
+# ============================================================
+
+def detect_silver_changes(
+    source_df: DataFrame,
+    target_df: DataFrame,
+) -> dict:
+    """Identify new, newer and unchanged business records."""
+
+    comparison_df = (
+        source_df.alias("source")
+        .join(
+            target_df.select(
+                "_business_key",
+                "_ingested_at",
+                "_run_id",
+                "_record_id",
+            ).alias("target"),
+            F.col("source._business_key")
+            == F.col("target._business_key"),
+            "left",
+        )
+        .select(
+            F.when(
+                F.col("target._business_key").isNull(),
+                F.lit("INSERT"),
+            )
+            .when(
+                F.expr(NEWER_VERSION_CONDITION),
+                F.lit("UPDATE"),
+            )
+            .otherwise(
+                F.lit("UNCHANGED"),
+            )
+            .alias("change_type")
+        )
+    )
+
+    metrics = comparison_df.agg(
+        F.count("*").alias("total_records"),
+        F.count(
+            F.when(F.col("change_type") == "INSERT", 1)
+        ).alias("insert_candidates"),
+        F.count(
+            F.when(F.col("change_type") == "UPDATE", 1)
+        ).alias("update_candidates"),
+        F.count(
+            F.when(F.col("change_type") == "UNCHANGED", 1)
+        ).alias("unchanged_records"),
+    ).first().asDict()
+
+    metrics["has_changes"] = (
+        metrics["insert_candidates"] > 0
+        or metrics["update_candidates"] > 0
+    )
+
+    return metrics
+
+
+# ============================================================
 # Incremental Delta MERGE
 # ============================================================
 
 def merge_silver(source_df: DataFrame) -> dict:
-    """Insert new records and update newer versions."""
+    """Persist only new records and newer versions."""
 
     if not ENABLE_WRITE:
         raise PermissionError(
@@ -900,7 +1187,7 @@ def merge_silver(source_df: DataFrame) -> dict:
             "Source and target tables must be different."
         )
 
-    # Validate the exact input before persistence.
+    # Validate source data before persistence.
     report = validate_silver_quality(source_df)
 
     if report["status"] != "PASSED":
@@ -920,10 +1207,22 @@ def merge_silver(source_df: DataFrame) -> dict:
         TARGET_TABLE,
     )
 
-    # Validate existing target records before MERGE.
-    target_report = validate_silver_quality(
-        spark.table(TARGET_TABLE)
+    # Identify the current target snapshot.
+    current_version = int(
+        delta_table.history(1)
+        .select("version")
+        .first()["version"]
     )
+
+    target_df = (
+        spark.read
+        .format("delta")
+        .option("versionAsOf", current_version)
+        .table(TARGET_TABLE)
+    )
+
+    # Validate the existing target snapshot.
+    target_report = validate_silver_quality(target_df)
 
     if (
         target_report["total_records"] > 0
@@ -933,6 +1232,57 @@ def merge_silver(source_df: DataFrame) -> dict:
             "Existing Silver table failed Data Quality."
         )
 
+    # Identify changes before executing MERGE.
+    changes = detect_silver_changes(
+        source_df=prepared_df,
+        target_df=target_df,
+    )
+
+    if changes["total_records"] != report["total_records"]:
+        raise RuntimeError(
+            "Silver change detection record count mismatch."
+        )
+
+    print("=" * 60)
+    print("SILVER INCREMENTAL CHANGE DETECTION")
+    print("=" * 60)
+
+    for key, value in changes.items():
+        print(f"{key:<25}: {value}")
+
+    print("=" * 60)
+
+    # Detect target changes during validation.
+    latest_version = int(
+        delta_table.history(1)
+        .select("version")
+        .first()["version"]
+    )
+
+    if latest_version != current_version:
+        raise RuntimeError(
+            "Silver target changed during validation. "
+            "Retry the pipeline."
+        )
+
+    # Avoid unnecessary Delta transactions.
+    if not changes["has_changes"]:
+
+        print("No changes detected. MERGE skipped.")
+        print(f"Delta version preserved: {current_version}")
+
+        return {
+            "target_table": TARGET_TABLE,
+            "delta_version": current_version,
+            "operation": "NO_CHANGES",
+            "source_records": report["total_records"],
+            "inserted_records": 0,
+            "updated_records": 0,
+            "deleted_records": 0,
+            "status": "SUCCESS",
+        }
+
+    # Execute incremental persistence.
     (
         delta_table.alias("target")
         .merge(
@@ -967,22 +1317,53 @@ def merge_silver(source_df: DataFrame) -> dict:
 
     metrics = operation["operationMetrics"] or {}
 
+    inserted_records = int(
+        metrics["numTargetRowsInserted"]
+    )
+
+    updated_records = int(
+        metrics["numTargetRowsUpdated"]
+    )
+
+    deleted_records = int(
+        metrics["numTargetRowsDeleted"]
+    )
+
+    if (
+        inserted_records != changes["insert_candidates"]
+        or updated_records != changes["update_candidates"]
+        or deleted_records != 0
+    ):
+        raise RuntimeError(
+            "Delta MERGE metrics differ from expected changes."
+        )
+
     return {
         "target_table": TARGET_TABLE,
-        "delta_version": operation["version"],
+        "delta_version": int(operation["version"]),
         "operation": operation["operation"],
         "source_records": report["total_records"],
-        "inserted_records": int(
-            metrics["numTargetRowsInserted"]
-        ),
-        "updated_records": int(
-            metrics["numTargetRowsUpdated"]
-        ),
-        "deleted_records": int(
-            metrics["numTargetRowsDeleted"]
-        ),
+        "inserted_records": inserted_records,
+        "updated_records": updated_records,
+        "deleted_records": deleted_records,
         "status": "SUCCESS",
     }
+
+
+# ============================================================
+# Initialization report
+# ============================================================
+
+print("=" * 60)
+print("SILVER INCREMENTAL PERSISTENCE INITIALIZED")
+print("=" * 60)
+print("Change detection: ENABLED")
+print("Unnecessary MERGE prevention: ENABLED")
+print("Version comparison: ENABLED")
+print("Data Quality protection: ENABLED")
+print("Persistence functions initialized successfully.")
+print("No data has been written.")
+print("=" * 60)
 
 # COMMAND ----------
 
@@ -1011,7 +1392,55 @@ def merge_silver(source_df: DataFrame) -> dict:
 # COMMAND ----------
 
 # ============================================================
-# Silver pipeline orchestration
+# 01. BRONZE VERSION RESOLUTION
+# ============================================================
+
+def resolve_bronze_version() -> int:
+    """Resolve the Bronze snapshot for Silver processing."""
+
+    latest_version = int(
+        DeltaTable.forName(spark, SOURCE_TABLE)
+        .history(1)
+        .select("version")
+        .first()["version"]
+    )
+
+    if EXECUTION_CONTEXT == "orchestrated":
+
+        if UPSTREAM_VALIDATION_STATUS != "PASSED":
+            raise RuntimeError(
+                "Upstream validation did not pass."
+            )
+
+        if REQUESTED_BRONZE_VERSION is None:
+            raise ValueError(
+                "Bronze version is required."
+            )
+
+    selected_version = (
+        REQUESTED_BRONZE_VERSION
+        if REQUESTED_BRONZE_VERSION is not None
+        else latest_version
+    )
+
+    if selected_version < 0:
+        raise ValueError(
+            "Bronze version cannot be negative."
+        )
+
+    if selected_version > latest_version:
+        raise ValueError(
+            "Requested Bronze version does not exist."
+        )
+
+    print(f"Latest Bronze version:   {latest_version}")
+    print(f"Selected Bronze version: {selected_version}")
+
+    return selected_version
+
+
+# ============================================================
+# 02. SILVER PIPELINE ORCHESTRATION
 # ============================================================
 
 def run_silver_pipeline() -> tuple[dict, DataFrame]:
@@ -1028,7 +1457,16 @@ def run_silver_pipeline() -> tuple[dict, DataFrame]:
         "source_table": SOURCE_TABLE,
         "target_table": TARGET_TABLE,
         "started_at": started_at.isoformat(),
+        "execution_context": EXECUTION_CONTEXT,
+        "execution_mode": EXECUTION_MODE,
         "write_enabled": ENABLE_WRITE,
+        "bronze_pipeline_id": (
+            BRONZE_PIPELINE_ID or None
+        ),
+        "upstream_validation": (
+            UPSTREAM_VALIDATION_STATUS
+        ),
+        "bronze_version": None,
         "input_records": 0,
         "output_records": 0,
         "redundant_versions": 0,
@@ -1046,6 +1484,8 @@ def run_silver_pipeline() -> tuple[dict, DataFrame]:
 
     print(f"Pipeline run ID: {pipeline_run_id}")
     print(f"Started at: {started_at.isoformat()}")
+    print(f"Execution context: {EXECUTION_CONTEXT}")
+    print(f"Execution mode: {EXECUTION_MODE}")
     print(f"Write enabled: {ENABLE_WRITE}")
 
     try:
@@ -1058,12 +1498,13 @@ def run_silver_pipeline() -> tuple[dict, DataFrame]:
 
         print(f"\n[01] {current_stage}")
 
-        bronze_version = int(
-            DeltaTable.forName(spark, SOURCE_TABLE)
-            .history(1).select("version").first()["version"]
-        )
+        bronze_version = resolve_bronze_version()
+
         summary["bronze_version"] = bronze_version
-        source_df = read_bronze_data(bronze_version)
+
+        source_df = read_bronze_data(
+            bronze_version
+        )
 
         summary["input_records"] = source_df.count()
 
@@ -1177,7 +1618,7 @@ def run_silver_pipeline() -> tuple[dict, DataFrame]:
 
             summary["status"] = "SUCCESS"
 
-            print("Delta MERGE completed successfully.")
+            print("Silver persistence completed.")
 
         else:
 
@@ -1232,6 +1673,33 @@ def run_silver_pipeline() -> tuple[dict, DataFrame]:
 
     return summary, silver_data
 
+
+# ============================================================
+# 03. CONTROLLER INITIALIZATION
+# ============================================================
+
+print("=" * 60)
+print("SILVER PIPELINE ORCHESTRATION")
+print("=" * 60)
+
+print("Pipeline controller:     INITIALIZED")
+print("Bronze version control: CONFIGURED")
+print("Upstream validation:    CONFIGURED")
+print("Data transformation:    CONFIGURED")
+print("Data quality:           CONFIGURED")
+print("Write control:          CONFIGURED")
+print("Execution metrics:      CONFIGURED")
+
+print(f"Execution context:      {EXECUTION_CONTEXT}")
+print(f"Execution mode:         {EXECUTION_MODE}")
+print(f"Write enabled:          {ENABLE_WRITE}")
+print(f"Requested version:      {REQUESTED_BRONZE_VERSION}")
+
+print("=" * 60)
+print("Silver pipeline controller initialized successfully.")
+print("Pipeline execution has not been triggered.")
+print("=" * 60)
+
 # COMMAND ----------
 
 # MAGIC %md
@@ -1255,60 +1723,148 @@ def run_silver_pipeline() -> tuple[dict, DataFrame]:
 # COMMAND ----------
 
 # ============================================================
-# Controlled pipeline execution
+# 01. CONTROLLED PIPELINE EXECUTION
 # ============================================================
 
 print("=" * 60)
 print("SILVER CONTROLLED EXECUTION")
 print("=" * 60)
 
-execution_mode = (
-    "WRITE" if ENABLE_WRITE else "DRY_RUN"
+print(f"Execution context: {EXECUTION_CONTEXT}")
+print(f"Execution mode:    {EXECUTION_MODE}")
+print(f"Write enabled:     {ENABLE_WRITE}")
+print(f"Requested version: {REQUESTED_BRONZE_VERSION}")
+
+
+# ============================================================
+# 02. EXECUTE SILVER PIPELINE
+# ============================================================
+
+pipeline_summary, silver_data = run_silver_pipeline()
+
+
+# ============================================================
+# 03. PIPELINE STATUS VALIDATION
+# ============================================================
+
+expected_status = (
+    "SUCCESS"
+    if ENABLE_WRITE
+    else "DRY_RUN_SUCCESS"
 )
 
-print(f"Execution mode: {execution_mode}")
-print(f"Write enabled: {ENABLE_WRITE}")
+if pipeline_summary["status"] != expected_status:
 
-# Execute the complete Silver pipeline.
-pipeline_summary, expected_silver_df = run_silver_pipeline()
+    raise RuntimeError(
+        "Unexpected Silver pipeline status. "
+        f"Expected: {expected_status}. "
+        f"Received: {pipeline_summary['status']}."
+    )
 
-# Display consolidated execution metrics.
-display(
-    spark.createDataFrame([
-        (
-            pipeline_summary["pipeline_run_id"],
-            execution_mode,
-            pipeline_summary["input_records"],
-            pipeline_summary["output_records"],
-            pipeline_summary["redundant_versions"],
-            pipeline_summary["inserted_records"],
-            pipeline_summary["updated_records"],
-            pipeline_summary["deleted_records"],
-            pipeline_summary["quality_status"],
-            pipeline_summary["duration_seconds"],
-            pipeline_summary["status"],
+if pipeline_summary["quality_status"] != "PASSED":
+
+    raise RuntimeError(
+        "Silver pipeline failed Data Quality."
+    )
+
+
+# ============================================================
+# 04. SOURCE VERSION VALIDATION
+# ============================================================
+
+if REQUESTED_BRONZE_VERSION is not None:
+
+    if (
+        pipeline_summary["bronze_version"]
+        != REQUESTED_BRONZE_VERSION
+    ):
+
+        raise RuntimeError(
+            "Silver processed an unexpected "
+            "Bronze Delta version."
         )
-    ],
-    schema="""
-        pipeline_run_id STRING,
-        execution_mode STRING,
-        input_records LONG,
-        output_records LONG,
-        redundant_versions LONG,
-        inserted_records LONG,
-        updated_records LONG,
-        deleted_records LONG,
-        quality_status STRING,
-        duration_seconds DOUBLE,
-        status STRING
-    """)
-)
 
-# Verify target table availability.
+
+# ============================================================
+# 05. DRY RUN SAFETY VALIDATION
+# ============================================================
+
+if not ENABLE_WRITE:
+
+    write_metrics = [
+        "inserted_records",
+        "updated_records",
+        "deleted_records",
+    ]
+
+    for metric in write_metrics:
+
+        if pipeline_summary[metric] != 0:
+
+            raise RuntimeError(
+                "Unexpected write operation "
+                f"during Dry Run: {metric}."
+            )
+
+    if pipeline_summary["delta_version"] is not None:
+
+        raise RuntimeError(
+            "Unexpected Delta write version "
+            "during Dry Run."
+        )
+
+
+# ============================================================
+# 06. CONSOLIDATED EXECUTION REPORT
+# ============================================================
+
+print("\n" + "=" * 60)
+print("SILVER CONTROLLED EXECUTION REPORT")
+print("=" * 60)
+
+report_fields = [
+    "pipeline_run_id",
+    "bronze_pipeline_id",
+    "execution_context",
+    "execution_mode",
+    "bronze_version",
+    "input_records",
+    "output_records",
+    "redundant_versions",
+    "inserted_records",
+    "updated_records",
+    "deleted_records",
+    "delta_version",
+    "quality_status",
+    "duration_seconds",
+    "status",
+]
+
+for field in report_fields:
+
+    print(
+        f"{field:<24}: "
+        f"{pipeline_summary[field]}"
+    )
+
+
+# ============================================================
+# 07. EXECUTION RESULT
+# ============================================================
+
+print("=" * 60)
+
 print(
     "Target table exists: "
     f"{spark.catalog.tableExists(TARGET_TABLE)}"
 )
+
+print("Execution validation: PASSED")
+
+if not ENABLE_WRITE:
+    print("Dry Run completed without persistence.")
+
+print("=" * 60)
 
 # COMMAND ----------
 
@@ -1330,151 +1886,225 @@ print(
 
 # COMMAND ----------
 
-if pipeline_summary["status"] == "DRY_RUN_SUCCESS":
-    print("Dry run: persisted table verification skipped.")
-else:
+# ============================================================
+# Silver final quality gate
+# ============================================================
 
+def validate_persisted_silver(
+    candidate_df: DataFrame,
+    summary: dict,
+) -> dict:
+    """Validate the persisted Silver snapshot."""
 
-    # ============================================================
-    # Final Silver table verification
-    # ============================================================
+    expected_status = (
+        "SUCCESS" if ENABLE_WRITE else "DRY_RUN_SUCCESS"
+    )
+
+    if summary["status"] != expected_status:
+        raise RuntimeError(
+            "Silver pipeline did not complete successfully."
+        )
+
+    if summary["quality_status"] != "PASSED":
+        raise RuntimeError(
+            "Silver candidate failed Data Quality."
+        )
 
     if not spark.catalog.tableExists(TARGET_TABLE):
-        raise ValueError(
-            f"Silver table does not exist: {TARGET_TABLE}"
+        raise RuntimeError(
+            "Silver target table does not exist."
         )
 
-    final_silver_df = spark.table(TARGET_TABLE)
+    delta_table = DeltaTable.forName(
+        spark,
+        TARGET_TABLE,
+    )
+
+    current_version = int(
+        delta_table.history(1)
+        .select("version")
+        .first()["version"]
+    )
+
+    if ENABLE_WRITE:
+
+        if summary["delta_version"] is None:
+            raise RuntimeError(
+                "Silver write version is missing."
+            )
+
+        if current_version != int(summary["delta_version"]):
+            raise RuntimeError(
+                "Silver target version changed after persistence."
+            )
+
+    # Read a fixed Delta snapshot.
+    persisted_df = (
+        spark.read
+        .format("delta")
+        .option("versionAsOf", current_version)
+        .table(TARGET_TABLE)
+    )
 
     # Validate persisted schema.
-    validate_silver_target_schema(
-        prepare_silver_dataframe(expected_silver_df)
-    )
+    expected_schema = {
+        field.name: field.dataType.simpleString()
+        for field in prepare_silver_dataframe(
+            candidate_df
+        ).schema.fields
+    }
 
-    # Validate persisted data quality.
-    final_quality_report = validate_silver_quality(
-        final_silver_df
-    )
+    persisted_schema = {
+        field.name: field.dataType.simpleString()
+        for field in persisted_df.schema.fields
+    }
 
-    # Compare Bronze and Silver record counts.
-    bronze_total = pipeline_summary["input_records"]
+    if expected_schema != persisted_schema:
+        raise RuntimeError(
+            "Persisted Silver schema mismatch."
+        )
 
-    silver_total = final_quality_report["total_records"]
-
-    expected_total = expected_silver_df.count()
-
-    # Compare persisted records with expected records,
-    # excluding the generated Silver loading timestamp.
-    comparison_columns = expected_silver_df.columns
-
-    expected_df = expected_silver_df.select(
-        *comparison_columns
-    )
-
-    persisted_df = final_silver_df.select(
-        *comparison_columns
-    )
-
-    missing_records = expected_df.exceptAll(
+    # Validate persisted business records.
+    quality_report = validate_silver_quality(
         persisted_df
-    ).count()
+    )
 
-    unexpected_records = persisted_df.exceptAll(
-        expected_df
-    ).count()
+    null_silver_timestamps = (
+        persisted_df
+        .filter(F.col("_silver_loaded_at").isNull())
+        .count()
+    )
 
-    # Validate Silver processing metadata.
-    null_silver_timestamps = final_silver_df.filter(
-        F.col("_silver_loaded_at").isNull()
-    ).count()
+    if quality_report["status"] != "PASSED":
+        raise RuntimeError(
+            "Persisted Silver failed Data Quality. "
+            f"Rules: {quality_report['failed_rules']}"
+        )
 
-    # ============================================================
-    # Final verification report
-    # ============================================================
+    if null_silver_timestamps != 0:
+        raise RuntimeError(
+            "Silver loading timestamps contain null values."
+        )
 
-    print("=" * 60)
-    print("FINAL SILVER TABLE VERIFICATION")
-    print("=" * 60)
+    # Compare candidate and persisted records in WRITE mode.
+    missing_records = None
+    unexpected_records = None
 
-    print(f"Target table:            {TARGET_TABLE}")
-    print(f"Bronze records:          {bronze_total}")
-    print(f"Silver records:          {silver_total}")
-    print(f"Expected records:        {expected_total}")
-    print(f"Silver columns:          {len(final_silver_df.columns)}")
+    if ENABLE_WRITE:
 
+        comparison_columns = candidate_df.columns
+
+        expected_df = candidate_df.select(
+            *comparison_columns
+        )
+
+        actual_df = persisted_df.select(
+            *comparison_columns
+        )
+
+        missing_records = (
+            expected_df.exceptAll(actual_df).count()
+        )
+
+        unexpected_records = (
+            actual_df.exceptAll(expected_df).count()
+        )
+
+        if (
+            missing_records != 0
+            or unexpected_records != 0
+            or quality_report["total_records"]
+            != summary["output_records"]
+        ):
+            raise RuntimeError(
+                "Persisted Silver differs from the "
+                "expected candidate snapshot."
+            )
+
+    return {
+        "target_table": TARGET_TABLE,
+        "table_version": current_version,
+        "total_records": quality_report["total_records"],
+        "total_columns": len(persisted_df.columns),
+        "unique_business_keys": (
+            quality_report["unique_business_keys"]
+        ),
+        "duplicate_business_keys": (
+            quality_report["duplicate_business_keys"]
+        ),
+        "null_silver_timestamps": null_silver_timestamps,
+        "missing_records": missing_records,
+        "unexpected_records": unexpected_records,
+        "quality_status": "PASSED",
+    }
+
+
+# ============================================================
+# Execute final quality gate
+# ============================================================
+
+final_quality_report = validate_persisted_silver(
+    candidate_df=silver_data,
+    summary=pipeline_summary,
+)
+
+print("=" * 60)
+print("SILVER FINAL QUALITY GATE")
+print("=" * 60)
+
+print(f"Execution mode: {EXECUTION_MODE}")
+
+for key, value in final_quality_report.items():
+    print(f"{key:<28}: {value}")
+
+if not ENABLE_WRITE:
     print(
-        "Unique business keys:    "
-        f"{final_quality_report['unique_business_keys']}"
+        "DRY_RUN: persisted snapshot validated "
+        "independently from candidate data."
     )
 
-    print(
-        "Duplicate business keys: "
-        f"{final_quality_report['duplicate_business_keys']}"
+print("Verification status: PASSED")
+print("=" * 60)
+
+
+# ============================================================
+# Downstream orchestration task values
+# ============================================================
+
+task_values = {
+    "pipeline_id": pipeline_summary["pipeline_run_id"],
+    "execution_mode": EXECUTION_MODE,
+    "target_table": TARGET_TABLE,
+    "table_version": final_quality_report["table_version"],
+    "total_records": final_quality_report["total_records"],
+    "inserted_records": pipeline_summary["inserted_records"],
+    "updated_records": pipeline_summary["updated_records"],
+    "deleted_records": pipeline_summary["deleted_records"],
+    "bronze_version": pipeline_summary["bronze_version"],
+    "bronze_pipeline_id": (
+        pipeline_summary["bronze_pipeline_id"] or ""
+    ),
+    "quality_status": final_quality_report["quality_status"],
+    "status": pipeline_summary["status"],
+}
+
+print("=" * 60)
+print("SILVER ORCHESTRATION TASK VALUES")
+print("=" * 60)
+
+for key, value in task_values.items():
+
+    dbutils.jobs.taskValues.set(
+        key=key,
+        value=value,
     )
 
-    print(f"Missing records:         {missing_records}")
-    print(f"Unexpected records:      {unexpected_records}")
-    print(f"Null Silver timestamps:  {null_silver_timestamps}")
+    print(f"{key:<28}: {value}")
 
-    print(
-        "Quality status:          "
-        f"{final_quality_report['status']}"
-    )
-
-    # ============================================================
-    # Final quality gate
-    # ============================================================
-
-    if (
-        final_quality_report["status"] != "PASSED"
-        or silver_total != expected_total
-        or missing_records != 0
-        or unexpected_records != 0
-        or null_silver_timestamps != 0
-    ):
-        raise ValueError(
-            "Final Silver verification failed."
-        )
-
-    print("=" * 60)
-    print("Verification status: PASSED")
-    print("=" * 60)
-
-    # ============================================================
-    # Delta Lake transaction history
-    # ============================================================
-
-    display(
-        DeltaTable.forName(spark, TARGET_TABLE)
-        .history(10)
-        .select(
-            "version",
-            "timestamp",
-            "operation",
-            "operationMetrics",
-        )
-        .orderBy(F.col("version").desc())
-    )
-
-    # ============================================================
-    # Business data distribution
-    # ============================================================
-
-    display(
-        final_silver_df
-        .groupBy(
-            "territory_name",
-            "product_name",
-        )
-        .agg(
-            F.count("*").alias("total_records"),
-            F.countDistinct("reference_year").alias("total_years"),
-            F.countDistinct("variable_code").alias("total_metrics"),
-            F.min("reference_year").alias("first_year"),
-            F.max("reference_year").alias("last_year"),
-        )
-        .orderBy("product_name")
-    )
+print("=" * 60)
+print("Task values prepared successfully.")
+print("SILVER PIPELINE COMPLETED")
+print("=" * 60)
 
 # COMMAND ----------
 
