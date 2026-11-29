@@ -9,6 +9,7 @@ venv/
 *.pem
 *.key
 .databrickscfg
+.streamlit/secrets.toml
 
 # Python
 __pycache__/
@@ -24,6 +25,7 @@ logs/
 
 # Testing
 .pytest_cache/
+.ruff_cache/
 .coverage
 htmlcov/
 
